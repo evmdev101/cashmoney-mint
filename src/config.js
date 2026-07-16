@@ -14,7 +14,15 @@ const TESTNET = {
 }
 
 const MAINNET_RPC_URLS = [
+  'https://rpc.pulsechainstats.com',
+  'https://rpc-pulsechain.g4mm4.io',
   'https://pulsechain-rpc.publicnode.com',
+]
+
+// PublicNode serves current contract reads, but its free endpoint rejects
+// historical eth_getLogs requests. Keep event-history reads on archive-capable
+// providers and retry them explicitly in src/lib/rpc.js.
+const MAINNET_HISTORY_RPC_URLS = [
   'https://rpc.pulsechainstats.com',
   'https://rpc-pulsechain.g4mm4.io',
 ]
@@ -23,11 +31,11 @@ const MAINNET = {
   CHAIN_ID: 369,
   CHAIN_ID_HEX: '0x171',
   CHAIN_NAME: 'PulseChain',
-  // PublicNode is the preferred read endpoint. Every site read also uses the
-  // full ordered list below, so an outage automatically falls through to the
-  // next independent PulseChain provider.
+  // Every site read uses the ordered list below, so an outage automatically
+  // falls through to the next independent PulseChain provider.
   RPC_URL: MAINNET_RPC_URLS[0],
   RPC_URLS: MAINNET_RPC_URLS,
+  HISTORY_RPC_URLS: MAINNET_HISTORY_RPC_URLS,
   EXPLORER_URL: 'https://scan.pulsechain.com',
   CURRENCY: { name: 'Pulse', symbol: 'PLS', decimals: 18 },
 }
@@ -71,8 +79,13 @@ export const GSX_SAC = {
   CHAIN_ID: MAINNET.CHAIN_ID,
   RPC_URL: MAINNET.RPC_URL,
   RPC_URLS: MAINNET.RPC_URLS,
+  HISTORY_RPC_URLS: MAINNET.HISTORY_RPC_URLS,
   EXPLORER_URL: MAINNET.EXPLORER_URL,
-  EXPLORER_API_URL: 'https://api.scan.pulsechain.com/api',
+  // Independent explorer first; the legacy Blockscout API remains a backup.
+  EXPLORER_API_URLS: [
+    'https://dev.pulsechainexplorer.com/api',
+    'https://api.scan.pulsechain.com/api',
+  ],
   ARTWORK_FILE: 'gsx.jpg',
 }
 

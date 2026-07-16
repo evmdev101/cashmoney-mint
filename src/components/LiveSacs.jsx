@@ -5,6 +5,7 @@ import { useNow } from '../hooks/useNow'
 
 const MAX_ROWS = 7
 const REFRESH_MS = 30_000
+const REQUEST_TIMEOUT_MS = 8_000
 
 function formatAmount(value, maxDigits = 2) {
   const amount = Number(ethers.formatEther(value))
@@ -22,6 +23,47 @@ function relativeTime(now, timestamp) {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
+async function fetchSacTransactions() {
+  let lastError
+
+  for (const apiUrl of GSX_SAC.EXPLORER_API_URLS) {
+    const isDeveloperExplorer = apiUrl.includes('dev.pulsechainexplorer.com')
+    const params = new URLSearchParams({
+      module: 'account',
+      action: 'txlist',
+      address: GSX_SAC.ADDRESS,
+      ...(isDeveloperExplorer
+        ? { offset: '0', limit: '25' }
+        : { page: '1', offset: '25', sort: 'desc', filterby: 'to' }),
+    })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+
+    try {
+      const response = await fetch(`${apiUrl}?${params}`, { signal: controller.signal })
+      if (!response.ok) throw new Error(`SAC activity request failed (${response.status})`)
+
+      const payload = await response.json()
+      if (String(payload.status) !== '1' && payload.message !== 'No transactions found') {
+        throw new Error(payload.message || 'SAC activity request failed')
+      }
+
+      const transactions = Array.isArray(payload.result)
+        ? payload.result
+        : (Array.isArray(payload.result?.txs) ? payload.result.txs : [])
+
+      return transactions
+    } catch (error) {
+      lastError = error
+      console.warn(`SAC explorer failed (${apiUrl}); trying the next endpoint.`, error)
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  throw lastError ?? new Error('No SAC explorer APIs are configured.')
+}
+
 export default function LiveSacs() {
   const [rows, setRows] = useState(null)
   const [error, setError] = useState(false)
@@ -32,30 +74,15 @@ export default function LiveSacs() {
 
     async function load() {
       try {
-        const params = new URLSearchParams({
-          module: 'account',
-          action: 'txlist',
-          address: GSX_SAC.ADDRESS,
-          page: '1',
-          offset: '25',
-          sort: 'desc',
-          filterby: 'to',
-        })
-        const response = await fetch(`${GSX_SAC.EXPLORER_API_URL}?${params}`)
-        if (!response.ok) throw new Error(`SAC activity request failed (${response.status})`)
-
-        const payload = await response.json()
-        if (payload.status !== '1' && payload.message !== 'No transactions found') {
-          throw new Error(payload.message || 'SAC activity request failed')
-        }
-
+        const transactions = await fetchSacTransactions()
         const address = GSX_SAC.ADDRESS.toLowerCase()
-        const recent = (Array.isArray(payload.result) ? payload.result : [])
+        const recent = transactions
           .filter(transaction => (
-            transaction.isError === '0'
+            (transaction.isError === '0' || transaction.txreceipt_status === '1')
             && transaction.to?.toLowerCase() === address
             && BigInt(transaction.value || 0) > 0n
           ))
+          .sort((a, b) => Number(b.timeStamp) - Number(a.timeStamp))
           .slice(0, MAX_ROWS)
           .map(transaction => ({
             key: transaction.hash,

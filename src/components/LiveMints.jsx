@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ethers } from 'ethers'
-import { readContract, readProvider } from '../hooks/useGallery'
+import { readContract } from '../hooks/useGallery'
 import { useNow } from '../hooks/useNow'
 import { EDAI_SYMBOL, NETWORK, PLS_SYMBOL } from '../config'
+import { loadMintHistory } from '../lib/mintHistory'
 
-const LOOKBACK_BLOCKS = 500_000
 const MAX_ROWS = 7
+const REFRESH_MS = 30_000
 
 function shortAmount(wei) {
   const amount = Number(ethers.formatEther(wei))
@@ -33,28 +34,9 @@ export default function LiveMints({ edaiAmount, plsAmount }) {
 
     async function load() {
       try {
-        const tip = await readProvider.getBlockNumber()
-        const from = Math.max(0, tip - LOOKBACK_BLOCKS)
-        const events = await readContract.queryFilter(readContract.filters.Minted(), from, tip)
-        const recent = events.slice(-MAX_ROWS).reverse()
-        const blockNumbers = [...new Set(recent.map(event => event.blockNumber))]
-        const blocks = await Promise.all(blockNumbers.map(block => readProvider.getBlock(block)))
-        const timestamps = new Map(blocks.filter(Boolean).map(block => [block.number, Number(block.timestamp)]))
+        const recent = await loadMintHistory(MAX_ROWS)
         if (!alive) return
-
-        setRows(recent.map(event => {
-          const qty = Number(event.args.quantity)
-          const first = Number(event.args.firstTokenId)
-          return {
-            key: `${event.transactionHash}-${event.index}`,
-            buyer: event.args.buyer,
-            qty,
-            first,
-            last: first + qty - 1,
-            time: timestamps.get(event.blockNumber),
-            tx: event.transactionHash,
-          }
-        }))
+        setRows(recent)
         setError(false)
       } catch (loadError) {
         console.error('Live mints load failed:', loadError)
@@ -64,9 +46,11 @@ export default function LiveMints({ edaiAmount, plsAmount }) {
 
     load()
     const onMinted = () => load()
+    const timer = setInterval(load, REFRESH_MS)
     readContract.on('Minted', onMinted)
     return () => {
       alive = false
+      clearInterval(timer)
       readContract.off('Minted', onMinted)
     }
   }, [])

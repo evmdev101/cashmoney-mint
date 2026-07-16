@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { readContract, readProvider } from '../hooks/useGallery'
 import { NETWORK } from '../config'
+import { loadMintHistory } from '../lib/mintHistory'
 
 // Recent mint activity from the contract's Minted events.
-const LOOKBACK_BLOCKS = 500_000
 const MAX_ROWS = 25
 const VISIBLE_ROWS = 7
+const REFRESH_MS = 30_000
 
 function relTime(tsSeconds) {
   const s = Math.max(1, Math.floor(Date.now() / 1000) - tsSeconds)
@@ -23,35 +23,21 @@ export default function Activity() {
     let alive = true
     async function load() {
       try {
-        const tip = await readProvider.getBlockNumber()
-        const from = Math.max(0, tip - LOOKBACK_BLOCKS)
-        const events = await readContract.queryFilter(readContract.filters.Minted(), from, tip)
-        const recent = events.slice(-MAX_ROWS).reverse()
-        // Timestamps for the (few) unique blocks involved
-        const blockNums = [...new Set(recent.map(e => e.blockNumber))]
-        const blocks = await Promise.all(blockNums.map(bn => readProvider.getBlock(bn)))
-        const ts = new Map(blocks.map(b => [b.number, Number(b.timestamp)]))
+        const recent = await loadMintHistory(MAX_ROWS)
         if (!alive) return
-        setRows(recent.map(e => {
-          const qty = Number(e.args.quantity)
-          const first = Number(e.args.firstTokenId)
-          return {
-            key: `${e.transactionHash}-${e.index}`,
-            buyer: e.args.buyer,
-            qty,
-            first,
-            last: first + qty - 1,
-            time: ts.get(e.blockNumber),
-            tx: e.transactionHash,
-          }
-        }))
+        setRows(recent)
+        setError(null)
       } catch (err) {
         console.error('Activity load failed:', err)
         if (alive) setError('Could not load mint activity from PulseChain.')
       }
     }
     load()
-    return () => { alive = false }
+    const timer = setInterval(load, REFRESH_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
   }, [])
 
   if (error) return <div className="panel mt-8 p-8 text-center text-sm" style={{ color: '#f87171' }}>{error}</div>
