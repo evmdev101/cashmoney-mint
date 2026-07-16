@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ethers } from 'ethers'
 import { GSX_SAC } from '../config'
+import { createReadProvider } from '../lib/rpc'
 import LiveSacs from './LiveSacs'
 
-const provider = new ethers.JsonRpcProvider(GSX_SAC.RPC_URL, GSX_SAC.CHAIN_ID)
+const provider = createReadProvider(GSX_SAC)
 const gsxArtworkUrl = `${import.meta.env.BASE_URL}${GSX_SAC.ARTWORK_FILE}`
 
 function formatAmount(value, maxDigits = 2) {

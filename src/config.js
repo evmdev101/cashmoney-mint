@@ -8,15 +8,26 @@ const TESTNET = {
   CHAIN_ID_HEX: '0x3af',
   CHAIN_NAME: 'PulseChain Testnet v4',
   RPC_URL: 'https://rpc.v4.testnet.pulsechain.com',
+  RPC_URLS: ['https://rpc.v4.testnet.pulsechain.com'],
   EXPLORER_URL: 'https://scan.v4.testnet.pulsechain.com',
   CURRENCY: { name: 'Test Pulse', symbol: 'tPLS', decimals: 18 },
 }
+
+const MAINNET_RPC_URLS = [
+  'https://pulsechain-rpc.publicnode.com',
+  'https://rpc.pulsechainstats.com',
+  'https://rpc-pulsechain.g4mm4.io',
+]
 
 const MAINNET = {
   CHAIN_ID: 369,
   CHAIN_ID_HEX: '0x171',
   CHAIN_NAME: 'PulseChain',
-  RPC_URL: 'https://rpc.pulsechain.com',
+  // PublicNode is the preferred read endpoint. Every site read also uses the
+  // full ordered list below, so an outage automatically falls through to the
+  // next independent PulseChain provider.
+  RPC_URL: MAINNET_RPC_URLS[0],
+  RPC_URLS: MAINNET_RPC_URLS,
   EXPLORER_URL: 'https://scan.pulsechain.com',
   CURRENCY: { name: 'Pulse', symbol: 'PLS', decimals: 18 },
 }
@@ -59,6 +70,7 @@ export const GSX_SAC = {
   PLS_PER_GSX: 5,
   CHAIN_ID: MAINNET.CHAIN_ID,
   RPC_URL: MAINNET.RPC_URL,
+  RPC_URLS: MAINNET.RPC_URLS,
   EXPLORER_URL: MAINNET.EXPLORER_URL,
   EXPLORER_API_URL: 'https://api.scan.pulsechain.com/api',
   ARTWORK_FILE: 'gsx.jpg',
@@ -88,6 +100,6 @@ export const CHAIN_PARAMS = {
   chainId: NETWORK.CHAIN_ID_HEX,
   chainName: NETWORK.CHAIN_NAME,
   nativeCurrency: NETWORK.CURRENCY,
-  rpcUrls: [NETWORK.RPC_URL],
+  rpcUrls: NETWORK.RPC_URLS ?? [NETWORK.RPC_URL],
   blockExplorerUrls: [NETWORK.EXPLORER_URL],
 }

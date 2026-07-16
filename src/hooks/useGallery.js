@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ethers } from 'ethers'
-import { CASHMONEY_CONTRACT_ADDRESS, NETWORK, GALLERY_PAGE_SIZE } from '../config'
+import { CASHMONEY_CONTRACT_ADDRESS, GALLERY_PAGE_SIZE } from '../config'
 import { CASHMONEY_ABI } from '../abi/cashMoney'
 import { ipfsToHttp, isPlaceholderUri, fetchWithTimeout } from '../lib/ipfs'
+import { readProvider } from '../lib/rpc'
 
-// Read-only provider, same pattern as useMintData (kept separate so the
-// mint page code stays untouched). Exported for the Holders/Activity tabs.
-export const readProvider = new ethers.JsonRpcProvider(NETWORK.RPC_URL, NETWORK.CHAIN_ID)
+// Shared resilient read-only provider. Re-exported for Holders/Activity tabs.
+export { readProvider }
 export const readContract = new ethers.Contract(CASHMONEY_CONTRACT_ADDRESS, CASHMONEY_ABI, readProvider)
 
 // Module-level metadata cache: tokenId -> card. Survives filter switches

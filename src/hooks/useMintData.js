@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ethers } from 'ethers'
-import { CASHMONEY_CONTRACT_ADDRESS, NETWORK } from '../config'
+import { CASHMONEY_CONTRACT_ADDRESS } from '../config'
 import { CASHMONEY_ABI } from '../abi/cashMoney'
 import { ERC20_ABI } from '../abi/erc20'
+import { readProvider } from '../lib/rpc'
 
 // Dedicated read-only provider: supply/price data loads without a wallet,
-// and reads stay correct even if the wallet is on the wrong network.
-const readProvider = new ethers.JsonRpcProvider(NETWORK.RPC_URL, NETWORK.CHAIN_ID)
+// reads stay correct even if the wallet is on the wrong network, and the
+// shared provider automatically fails over between independent RPCs.
 const readContract = new ethers.Contract(CASHMONEY_CONTRACT_ADDRESS, CASHMONEY_ABI, readProvider)
 
 const EMPTY_USER = { loaded: false, edaiBalance: 0n, edaiAllowance: 0n, plsBalance: 0n }

@@ -4,8 +4,9 @@ import { ethers } from 'ethers'
 import { CASHMONEY_CONTRACT_ADDRESS, MAINNET_DEPLOYMENT, NETWORK } from '../src/config.js'
 import { CASHMONEY_ABI } from '../src/abi/cashMoney.js'
 import { ERC20_ABI } from '../src/abi/erc20.js'
+import { createReadProvider } from '../src/lib/rpc.js'
 
-const provider = new ethers.JsonRpcProvider(NETWORK.RPC_URL, NETWORK.CHAIN_ID)
+const provider = createReadProvider(NETWORK)
 const c = new ethers.Contract(CASHMONEY_CONTRACT_ADDRESS, CASHMONEY_ABI, provider)
 
 console.log(`network:  ${NETWORK.CHAIN_NAME} (chain ${NETWORK.CHAIN_ID})`)
