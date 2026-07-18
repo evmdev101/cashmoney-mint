@@ -300,7 +300,12 @@ export default function Hero({ light = true, onToggleLight }) {
     </section>
     <TreasuryGoal mint={mint} />
 
-    <NftZoom id={zoom} onClose={() => setZoom(null)} />
+    <NftZoom
+      id={zoom}
+      onClose={() => setZoom(null)}
+      light={light}
+      onToggleLight={onToggleLight}
+    />
     </>
   )
 }

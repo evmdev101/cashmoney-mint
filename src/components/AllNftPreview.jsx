@@ -73,7 +73,12 @@ export default function AllNftPreview({ light = true, onToggleLight }) {
         </div>
       )}
 
-      <NftZoom id={zoom} onClose={() => setZoom(null)} />
+      <NftZoom
+        id={zoom}
+        onClose={() => setZoom(null)}
+        light={light}
+        onToggleLight={onToggleLight}
+      />
     </div>
   )
 }

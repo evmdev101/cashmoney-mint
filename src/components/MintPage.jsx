@@ -33,7 +33,7 @@ export default function MintPage({ wallet, onMinted, tab, onTabChange }) {
             key={key}
             type="button"
             onClick={() => onTabChange(key)}
-            className="font-cashx-brand pb-2.5 text-base transition-colors"
+            className="font-cashx-brand pb-3 text-lg transition-colors sm:text-xl"
             style={tab === key
               ? { color: 'var(--fg)', borderBottom: '2px solid var(--red)', marginBottom: '-1px' }
               : { color: 'color-mix(in srgb, var(--fg) 50%, transparent)' }}
