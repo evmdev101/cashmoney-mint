@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ethers } from 'ethers'
-import { CASHMONEY_CONTRACT_ADDRESS, GALLERY_PAGE_SIZE } from '../config'
+import { CASHMONEY_CONTRACT_ADDRESS, GALLERY_PAGE_SIZE, IMAGES_CID } from '../config'
 import { CASHMONEY_ABI } from '../abi/cashMoney'
-import { ipfsToHttp, isPlaceholderUri, fetchWithTimeout } from '../lib/ipfs'
+import { ipfsToHttp, isPlaceholderUri } from '../lib/ipfs'
 import { readProvider } from '../lib/rpc'
 
 // Shared resilient read-only provider. Re-exported for Holders/Activity tabs.
@@ -13,8 +13,9 @@ export const readContract = new ethers.Contract(CASHMONEY_CONTRACT_ADDRESS, CASH
 // and view changes so nothing is fetched twice. In-memory only.
 const cardCache = new Map()
 
-// Resolve one token into a renderable card. Never throws — any failure
-// (placeholder CID, dead gateway, bad JSON) yields an "art coming soon" card.
+// Resolve one token into a renderable card. Confirmed revealed tokens and
+// intentional placeholder URIs are cached. Transient RPC failures are returned
+// as retryable cards and deliberately left out of the cache.
 // Exported so the mint reveal reuses the same pipeline + cache.
 export async function resolveToken(id) {
   const key = id.toString()
@@ -23,24 +24,27 @@ export async function resolveToken(id) {
   let card = { id: key, name: `CashMoney #${key}`, image: null, placeholder: true }
   try {
     const uri = await readContract.tokenURI(id)
-    if (!isPlaceholderUri(uri)) {
-      const res = await fetchWithTimeout(ipfsToHttp(uri))
-      if (res.ok) {
-        const meta = await res.json()
-        const image = meta.image && !isPlaceholderUri(meta.image) ? ipfsToHttp(meta.image) : null
-        card = {
-          id: key,
-          name: meta.name || `CashMoney #${key}`,
-          image,
-          placeholder: !image,
-        }
-      }
+    if (isPlaceholderUri(uri)) {
+      cardCache.set(key, card)
+      return card
     }
-  } catch {
-    // keep the placeholder card
+
+    // The finalized collection uses one immutable artwork CID with numbered
+    // PNGs. Once tokenURI confirms the token is revealed, go straight to the
+    // artwork instead of issuing a separate metadata fetch for every card.
+    const image = ipfsToHttp(`ipfs://${IMAGES_CID}/${key}.png`)
+    card = {
+      id: key,
+      name: `CashMoney #${key}`,
+      image,
+      placeholder: false,
+    }
+    cardCache.set(key, card)
+    return card
+  } catch (error) {
+    console.warn(`Artwork resolution failed for CashMoney #${key}; retry remains available.`, error)
+    return { ...card, retryable: true }
   }
-  cardCache.set(key, card)
-  return card
 }
 
 // ownerAddress: null = all minted tokens, address = only that wallet's.
@@ -65,6 +69,28 @@ export function useGallery(ownerAddress) {
     setLoading(true)
     setError(null)
     try {
+      // A retry click resolves previously failed cards before loading another
+      // page. resolveToken does not cache these failures, so this is a real
+      // network retry rather than another read of the placeholder.
+      const retryIds = itemsRef.current
+        .filter(item => item.retryable)
+        .map(item => BigInt(item.id))
+
+      if (retryIds.length > 0) {
+        setItems(prev => prev.map(item => (
+          item.retryable ? { ...item, pending: true } : item
+        )))
+        const retriedCards = await Promise.all(retryIds.map(resolveToken))
+        if (genRef.current !== gen) return
+        setItems(prev => prev.map(item => (
+          retriedCards.find(card => card.id === item.id) ?? item
+        )))
+        if (retriedCards.some(card => card.retryable)) {
+          setError('Some NFT artwork could not load. Tap to retry.')
+        }
+        return
+      }
+
       // Scope size: whole collection or just the connected wallet's tokens
       let scopeTotal = total
       if (scopeTotal === null) {
@@ -97,6 +123,9 @@ export function useGallery(ownerAddress) {
       const cards = await Promise.all(ids.map(resolveToken))
       if (genRef.current !== gen) return
       setItems(prev => prev.map(item => cards.find(c => c.id === item.id) ?? item))
+      if (cards.some(card => card.retryable)) {
+        setError('Some NFT artwork could not load. Tap to retry.')
+      }
     } catch (err) {
       console.error('Gallery load failed:', err)
       if (genRef.current === gen) setError('Could not load NFTs from PulseChain. Tap to retry.')
