@@ -35,9 +35,8 @@ export function NftCard({ card }) {
           <PlaceholderArt pending={card.pending} />
         )}
       </div>
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-        <span className="truncate text-xs font-bold">{card.name}</span>
-        <span className="muted shrink-0 text-[11px]">#{card.id}</span>
+      <div className="flex items-center justify-end px-2 py-1">
+        <span className="muted shrink-0 text-[10px]">#{card.id}</span>
       </div>
     </div>
   )
