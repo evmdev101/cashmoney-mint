@@ -58,6 +58,17 @@ export default function MintPanel({ wallet, onMinted }) {
   const [txState, setTxState] = useState('idle')
   const [txError, setTxError] = useState(null)
   const [pendingHash, setPendingHash] = useState(null)
+  const [copiedAddress, setCopiedAddress] = useState(null)
+
+  async function copyAddress(value) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedAddress(value)
+      window.setTimeout(() => setCopiedAddress((current) => current === value ? null : current), 1800)
+    } catch {
+      setTxError('Could not copy the address. Please select it and copy manually.')
+    }
+  }
   const [mintSuccess, setMintSuccess] = useState(null) // { hash, qty }
 
   const busy = txState !== 'idle'
@@ -336,6 +347,19 @@ export default function MintPanel({ wallet, onMinted }) {
           <a className="underline" href={`${NETWORK.EXPLORER_URL}/address/${CASHMONEY_CONTRACT_ADDRESS}`} target="_blank" rel="noreferrer">
             {CASHMONEY_CONTRACT_ADDRESS.slice(0, 10)}…{CASHMONEY_CONTRACT_ADDRESS.slice(-8)}
           </a>
+          <button
+            type="button"
+            onClick={() => copyAddress(CASHMONEY_CONTRACT_ADDRESS)}
+            className="ml-2 inline-flex h-6 w-6 items-center justify-center rounded-md border border-sky-400/60 bg-sky-950/50 text-sky-300 transition hover:border-sky-300 hover:bg-sky-900/70 hover:text-white"
+            aria-label="Copy contract address"
+          >
+            {copiedAddress === CASHMONEY_CONTRACT_ADDRESS ? 'Copied' : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5" aria-hidden="true">
+                <rect x="9" y="9" width="10" height="10" rx="1" />
+                <path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4" />
+              </svg>
+            )}
+          </button>
         </div>
         {mint.loaded && mint.edaiAddress && (
           <div>
@@ -343,6 +367,19 @@ export default function MintPanel({ wallet, onMinted }) {
             <a className="underline" href={`${NETWORK.EXPLORER_URL}/address/${mint.edaiAddress}`} target="_blank" rel="noreferrer">
               {mint.edaiAddress.slice(0, 10)}…{mint.edaiAddress.slice(-8)}
             </a>
+            <button
+              type="button"
+              onClick={() => copyAddress(mint.edaiAddress)}
+              className="ml-2 inline-flex h-6 w-6 items-center justify-center rounded-md border border-sky-400/60 bg-sky-950/50 text-sky-300 transition hover:border-sky-300 hover:bg-sky-900/70 hover:text-white"
+              aria-label={`Copy ${EDAI_SYMBOL} token address`}
+            >
+              {copiedAddress === mint.edaiAddress ? 'Copied' : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5" aria-hidden="true">
+                  <rect x="9" y="9" width="10" height="10" rx="1" />
+                  <path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4" />
+                </svg>
+              )}
+            </button>
           </div>
         )}
       </div>
