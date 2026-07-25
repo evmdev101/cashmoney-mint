@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { ethers } from 'ethers'
 import { GSX_SAC } from '../config'
 import { createReadProvider } from '../lib/rpc'
+import { useMintData } from '../hooks/useMintData'
+import { useNow } from '../hooks/useNow'
 import LiveSacs from './LiveSacs'
 
 const provider = createReadProvider(GSX_SAC)
@@ -49,6 +51,10 @@ function RateMetric() {
 }
 
 export default function GsxSac() {
+  // The SAC and NFT mint share the NFT contract's on-chain end time.
+  // This only controls the website's SAC messaging; it never sends a transfer.
+  const mint = useMintData()
+  const now = useNow()
   const [balance, setBalance] = useState(null)
   const [error, setError] = useState(null)
   const [copied, setCopied] = useState(false)
@@ -88,12 +94,22 @@ export default function GsxSac() {
   const estimatedGsx = balance === null
     ? null
     : balance / BigInt(GSX_SAC.PLS_PER_GSX)
+  const sacOver = mint.loaded && mint.mintEnd > 0n && BigInt(now) >= mint.mintEnd
 
   return (
     <div className="mt-8 space-y-6">
       {error && <div className="rounded-md border px-4 py-3 text-xs" style={{ borderColor: '#f87171', background: 'rgba(248,113,113,0.1)', color: '#f87171' }}>{error}</div>}
 
-      <section className="panel overflow-hidden">
+      {sacOver && (
+        <section className="rounded-2xl border-2 px-6 py-8 text-center sm:px-10" style={{ borderColor: '#f87171', background: 'rgba(248,113,113,0.1)', color: '#f87171' }}>
+          <div className="font-cashx-brand text-3xl sm:text-4xl">GSX SAC Over</div>
+          <p className="mx-auto mt-3 max-w-xl text-sm font-bold leading-6 text-white">
+            The GSX SAC closed when the CashMoney mint ended. Please do not send any more PLS to the SAC address.
+          </p>
+        </section>
+      )}
+
+      {!sacOver && <section className="panel overflow-hidden">
         <div className="border-b px-5 py-4 sm:px-6" style={{ borderColor: 'color-mix(in srgb, var(--border) 46%, transparent)' }}>
           <h2 className="font-cashx-display text-2xl font-extrabold">Live SAC overview</h2>
         </div>
@@ -102,9 +118,9 @@ export default function GsxSac() {
           <Metric label="GSX at posted rate" value={formatAmount(estimatedGsx)} unit="GSX" />
           <RateMetric />
         </div>
-      </section>
+      </section>}
 
-      <section
+      {!sacOver && <section
         className="overflow-hidden rounded-2xl border"
         style={{
           borderColor: 'color-mix(in srgb, var(--red) 48%, var(--border))',
@@ -163,7 +179,7 @@ export default function GsxSac() {
             <LiveSacs />
           </div>
         </div>
-      </section>
+      </section>}
 
     </div>
   )

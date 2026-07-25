@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react'
+import { ethers } from 'ethers'
 import { readContract } from '../hooks/useGallery'
 import { ipfsToHttp, retryImageFromFallback, thumb } from '../lib/ipfs'
-import { IMAGES_CID, NETWORK } from '../config'
+import { CASHMONEY_CONTRACT_ADDRESS, IMAGES_CID, NETWORK } from '../config'
+import { CASHMONEY_ABI } from '../abi/cashMoney'
+import { withHistoryProvider } from '../lib/rpc'
 
-// Holders leaderboard, aggregated live from on-chain ownerOf() calls.
+// Holders leaderboard, aggregated live from on-chain ownerOf() calls. NFTs
+// deposited into the custody vault stay attributed to their depositor so the
+// vault does not incorrectly appear as one giant collector wallet.
 const CHUNK = 30
 const VISIBLE_HOLDERS = 7
+const CUSTODY_VAULT = '0x7de1824210c65973bc5C380785C81128834DD08e'
+const LOOKBACK_BLOCKS = 500_000
 
 async function chunked(items, fn) {
   const out = []
@@ -20,6 +27,29 @@ function hue(addr) {
   let h = 0
   for (const ch of addr.slice(2, 10)) h = (h * 31 + ch.charCodeAt(0)) % 360
   return h
+}
+
+async function loadCustodyDepositors(tokenIds) {
+  if (tokenIds.length === 0) return new Map()
+
+  return withHistoryProvider(async provider => {
+    const contract = new ethers.Contract(CASHMONEY_CONTRACT_ADDRESS, CASHMONEY_ABI, provider)
+    const tip = await provider.getBlockNumber()
+    const from = Math.max(0, tip - LOOKBACK_BLOCKS)
+    const transfers = await contract.queryFilter(
+      contract.filters.Transfer(null, CUSTODY_VAULT),
+      from,
+      tip,
+    )
+    const deposited = new Set(tokenIds.map(String))
+    const depositors = new Map()
+
+    for (const transfer of transfers) {
+      const tokenId = transfer.args.tokenId.toString()
+      if (deposited.has(tokenId)) depositors.set(tokenId, transfer.args.from)
+    }
+    return depositors
+  })
 }
 
 export default function Holders() {
@@ -37,11 +67,17 @@ export default function Holders() {
         const idx = Array.from({ length: total }, (_, i) => i)
         const ids = await chunked(idx, i => readContract.tokenByIndex(BigInt(i)))
         const owners = await chunked(ids, id => readContract.ownerOf(id))
+        const vaultTokenIds = ids.filter((_, i) => owners[i].toLowerCase() === CUSTODY_VAULT.toLowerCase())
+        const custodyDepositors = await loadCustodyDepositors(vaultTokenIds)
         if (!alive) return
         const map = new Map()
         owners.forEach((owner, i) => {
-          if (!map.has(owner)) map.set(owner, [])
-          map.get(owner).push(ids[i].toString())
+          const tokenId = ids[i].toString()
+          const effectiveOwner = owner.toLowerCase() === CUSTODY_VAULT.toLowerCase()
+            ? custodyDepositors.get(tokenId) ?? owner
+            : owner
+          if (!map.has(effectiveOwner)) map.set(effectiveOwner, [])
+          map.get(effectiveOwner).push(tokenId)
         })
         const sorted = [...map.entries()]
           .map(([owner, tokenIds]) => ({ owner, tokenIds }))
