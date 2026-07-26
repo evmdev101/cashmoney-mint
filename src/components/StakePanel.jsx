@@ -1,222 +1,572 @@
-import { useEffect, useState } from 'react'
-import { useGallery } from '../hooks/useGallery'
-import { NftCard } from './Gallery'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ethers } from 'ethers'
+import { IMAGES_CID, NETWORK } from '../config'
+import { resolveToken } from '../hooks/useGallery'
+import { useNow } from '../hooks/useNow'
+import { ipfsToHttp, retryImageFromFallback } from '../lib/ipfs'
 import {
-  isStakingConfigured, getStakedTokens, stake, unstake, claimRewards, REWARD_TOKEN,
+  NEXION_FARM_URL,
+  REWARD_TOKEN,
+  approveNftFarm,
+  claimRewards,
+  friendlyStakingError,
+  getFarmStats,
+  getWalletFarmState,
+  isStakingConfigured,
+  stake,
+  unstake,
 } from '../lib/staking'
 
-function Banner({ tone, children }) {
-  const colors = tone === 'error'
-    ? { border: '#f87171', bg: 'rgba(248, 113, 113, 0.12)', text: '#f87171' }
-    : { border: 'var(--red)', bg: 'color-mix(in srgb, var(--red) 12%, transparent)', text: 'var(--red)' }
+const EMPTY_WALLET_STATE = {
+  walletBalance: 0,
+  walletTokens: [],
+  stakedTokens: [],
+  pendingRewards: 0n,
+  pendingSyncedAt: 0,
+  rewardToken: REWARD_TOKEN,
+  approved: false,
+}
+
+function formatUsd(value, loading = '—') {
+  if (!Number.isFinite(value)) return loading
+  return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
+}
+
+function formatToken(raw, decimals = 18, digits = 2) {
+  if (typeof raw !== 'bigint') return '—'
+  const value = Number(ethers.formatUnits(raw, decimals))
+  if (!Number.isFinite(value)) return '—'
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })
+}
+
+function rawUsd(raw, scaledPrice, decimals = 18) {
+  if (typeof raw !== 'bigint' || !(scaledPrice > 0)) return null
+  return Number(ethers.formatUnits(raw, decimals)) * scaledPrice / 1e18
+}
+
+function formatCountdown(endTime, now) {
+  if (!endTime) return 'Loading'
+  const total = Math.max(endTime - now, 0)
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  return `${days}d ${hours}h ${minutes}m ${seconds}s`
+}
+
+function formatShare(count, total) {
+  if (typeof total !== 'bigint' || total <= 0n || count === 0) return '0%'
+  const scaled = BigInt(count) * 1_000_000n / total
+  if (scaled === 0n) return '<0.0001%'
+  const percent = Number(scaled) / 10_000
+  const digits = percent < 1 ? 3 : 2
+  return `${percent.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`
+}
+
+function RewardIcon() {
+  return <img className="stake-reward-icon" src="/upls.png" alt="uPLS" />
+}
+
+function ChartIcon() {
   return (
-    <div className="rounded-md border px-4 py-3 text-xs leading-5" style={{ borderColor: colors.border, background: colors.bg, color: colors.text }}>
-      {children}
-    </div>
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M5 19V9m7 10V5m7 14v-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M3 21h18" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
   )
 }
 
-function SectionTitle({ children, hint }) {
+function AprPopover({ apr }) {
+  const rows = [
+    ['Daily', 365],
+    ['Weekly', 52],
+    ['Monthly', 12],
+    ['Yearly', 1],
+  ]
   return (
-    <div className="flex items-baseline justify-between gap-3">
-      <h2 className="font-cashx-display text-2xl font-extrabold uppercase tracking-wide">{children}</h2>
-      {hint && <span className="muted text-xs">{hint}</span>}
+    <span className="stake-popover-wrap">
+      <button className="stake-popover-button stake-apr-calc" type="button" aria-label="NFT APR breakdown">🧮</button>
+      <span className="stake-popover stake-apr-popover" role="tooltip">
+        <span className="stake-popover-title"><span>🧮</span> APR Breakdown</span>
+        <span className="stake-popover-rows">
+          {rows.map(([label, divisor]) => (
+            <span key={label}><span>{label}:</span><strong>{Number.isFinite(apr) ? `${(apr / divisor).toFixed(2)}%` : '—'}</strong></span>
+          ))}
+        </span>
+      </span>
+    </span>
+  )
+}
+
+function RewardPopover({ projection, symbol, decimals, price }) {
+  const rows = [
+    ['Daily', 86400],
+    ['Weekly', 604800],
+    ['Monthly', 2592000],
+    ['Yearly', 31536000],
+  ]
+  return (
+    <span className="stake-popover-wrap stake-reward-popover-wrap">
+      <button className="stake-popover-button" type="button" aria-label="NFT rewards projection"><ChartIcon /></button>
+      <span className="stake-popover stake-reward-popover" role="tooltip">
+        <span className="stake-popover-title"><ChartIcon /> Your NFT Rewards Projection</span>
+        <span className="stake-popover-rows stake-projection-rows">
+          {rows.map(([label, seconds]) => {
+            const raw = projection(seconds)
+            return (
+              <span key={label}>
+                <span>{label}:</span>
+                <strong>{formatToken(raw, decimals, 2)} {symbol} ({formatUsd(rawUsd(raw, price, decimals))})</strong>
+              </span>
+            )
+          })}
+        </span>
+      </span>
+    </span>
+  )
+}
+
+function NftSelector({ mode, tokenIds, selected, cards, loading, busy, status, error, onToggle, onSelectAll, onClose, onSubmit }) {
+  const action = mode === 'unstake' ? 'Unstake' : 'Stake'
+  return (
+    <div className="stake-nft-modal" role="dialog" aria-modal="true" aria-labelledby="stake-nft-modal-title" onMouseDown={event => {
+      if (event.target === event.currentTarget && !busy) onClose()
+    }}>
+      <div className="stake-nft-dialog">
+        <header className="stake-nft-modal-head">
+          <div>
+            <div className="stake-nft-eyebrow">Nexion <span>CashMoney Pool</span></div>
+            <h2 id="stake-nft-modal-title">Select NFTs to {action}</h2>
+            <p>Choose the CashMoney NFTs for this Nexion transaction.</p>
+          </div>
+          <button type="button" className="stake-nft-close" onClick={onClose} disabled={busy} aria-label="Close NFT selector">×</button>
+        </header>
+
+        <div className={`stake-nft-modal-status ${error ? 'error' : ''}`}>
+          {error || status || (loading
+            ? 'Loading token details from PulseChain…'
+            : `${tokenIds.length} ${mode === 'unstake' ? 'staked' : 'wallet'} NFT${tokenIds.length === 1 ? '' : 's'} detected`)}
+        </div>
+
+        {tokenIds.length > 1 && (
+          <div className="stake-nft-controls">
+            <div>Selected: {selected.size} / {tokenIds.length}</div>
+            <button type="button" onClick={() => onSelectAll(true)} disabled={busy}>Select All</button>
+            <button type="button" onClick={() => onSelectAll(false)} disabled={busy || selected.size === 0}>Deselect All</button>
+          </div>
+        )}
+
+        <div className="stake-nft-grid-wrap">
+          <div className="stake-nft-grid">
+            {tokenIds.length === 0 ? (
+              <div className="stake-nft-empty">
+                {mode === 'unstake' ? 'You do not have any NFTs staked in this pool.' : 'No unstaked CashMoney NFTs were found in this wallet.'}
+              </div>
+            ) : tokenIds.map(tokenId => {
+              const card = cards.get(tokenId)
+              const isSelected = selected.has(tokenId)
+              return (
+                <button
+                  key={tokenId}
+                  type="button"
+                  className={`stake-nft-token ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onToggle(tokenId)}
+                  disabled={busy}
+                  aria-pressed={isSelected}
+                >
+                  <span className="stake-nft-check" aria-hidden="true">✓</span>
+                  <span className="stake-nft-art">
+                    {card?.image ? (
+                      <img
+                        src={card.image}
+                        alt={card.name || `CashMoney #${tokenId}`}
+                        loading="lazy"
+                        onError={event => {
+                          if (!retryImageFromFallback(event)) event.currentTarget.style.opacity = '0.18'
+                        }}
+                      />
+                    ) : <span className="stake-nft-art-placeholder">369</span>}
+                  </span>
+                  <span className="stake-nft-id">#{tokenId}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <footer className="stake-nft-modal-footer">
+          <button type="button" className="stake-nft-submit" onClick={onSubmit} disabled={busy || selected.size === 0}>
+            {busy ? 'Waiting for wallet / confirmation…' : `${action} Selected NFT${selected.size === 1 ? '' : 's'}`}
+          </button>
+        </footer>
+      </div>
     </div>
   )
 }
 
 export default function StakePanel({ wallet }) {
-  const owned = useGallery(wallet.isConnected ? wallet.address : null)
+  const now = useNow()
+  const [stats, setStats] = useState(null)
+  const [walletState, setWalletState] = useState(EMPTY_WALLET_STATE)
+  const [loadingStats, setLoadingStats] = useState(true)
+  const [loadingWallet, setLoadingWallet] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [status, setStatus] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [txHash, setTxHash] = useState('')
+  const [busy, setBusy] = useState('')
+  const [modalMode, setModalMode] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
-  const [staked, setStaked] = useState([])
-  const [actionError, setActionError] = useState(null)
+  const [cards, setCards] = useState(() => new Map())
+  const [loadingCards, setLoadingCards] = useState(false)
 
-  // Staked tokens — only queried once a real staking contract is configured.
-  // Until then the section renders its intentional "coming soon" empty state.
-  useEffect(() => {
-    if (!isStakingConfigured || !wallet.isConnected) {
-      setStaked([])
+  const refreshStats = useCallback(async () => {
+    if (!isStakingConfigured) return
+    setLoadingStats(true)
+    try {
+      setStats(await getFarmStats())
+      setLoadError('')
+    } catch (error) {
+      console.error('Nexion NFT farm stats failed:', error)
+      setLoadError('Could not load the Nexion farm from PulseChain. Please retry shortly.')
+    } finally {
+      setLoadingStats(false)
+    }
+  }, [])
+
+  const refreshWallet = useCallback(async () => {
+    if (!wallet.isConnected || !wallet.address || !isStakingConfigured) {
+      setWalletState(EMPTY_WALLET_STATE)
       return
     }
-    getStakedTokens(wallet.address)
-      .then(ids => setStaked(ids.map(id => id.toString())))
-      .catch(err => {
-        console.error('getStakedTokens failed:', err)
-        setStaked([])
-      })
-  }, [wallet.isConnected, wallet.address])
+    setLoadingWallet(true)
+    try {
+      setWalletState(await getWalletFarmState(wallet.address))
+    } catch (error) {
+      console.error('Nexion NFT wallet data failed:', error)
+      setActionError('Could not load your Nexion staking position.')
+    } finally {
+      setLoadingWallet(false)
+    }
+  }, [wallet.address, wallet.isConnected])
 
-  function toggle(id) {
-    setSelected(prev => {
-      const next = new Set(prev)
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshStats(), refreshWallet()])
+  }, [refreshStats, refreshWallet])
+
+  useEffect(() => {
+    refreshStats()
+    const interval = setInterval(refreshStats, 60_000)
+    return () => clearInterval(interval)
+  }, [refreshStats])
+
+  useEffect(() => {
+    refreshWallet()
+    if (!wallet.isConnected) return undefined
+    const interval = setInterval(refreshWallet, 20_000)
+    return () => clearInterval(interval)
+  }, [refreshWallet, wallet.isConnected])
+
+  const modalTokenIds = useMemo(
+    () => modalMode === 'unstake' ? walletState.stakedTokens : walletState.walletTokens,
+    [modalMode, walletState.stakedTokens, walletState.walletTokens],
+  )
+
+  useEffect(() => {
+    if (!modalMode) return undefined
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = previousOverflow }
+  }, [modalMode])
+
+  useEffect(() => {
+    if (!modalMode) return
+    let active = true
+    const initial = new Map(modalTokenIds.map(id => [id, {
+      id,
+      name: `CashMoney #${id}`,
+      image: ipfsToHttp(`ipfs://${IMAGES_CID}/${id}.png`),
+    }]))
+    setCards(initial)
+    setLoadingCards(modalTokenIds.length > 0)
+    Promise.all(modalTokenIds.map(id => resolveToken(BigInt(id))))
+      .then(resolved => {
+        if (!active) return
+        setCards(new Map(resolved.map((card, index) => {
+          const fallback = initial.get(modalTokenIds[index])
+          return [modalTokenIds[index], card.image ? card : fallback]
+        })))
+      })
+      .finally(() => { if (active) setLoadingCards(false) })
+    return () => { active = false }
+  }, [modalMode, modalTokenIds])
+
+  function openSelector(mode, selectAll = false) {
+    if (!wallet.isConnected || wallet.isWrongNetwork || busy) return
+    const ids = mode === 'unstake' ? walletState.stakedTokens : walletState.walletTokens
+    setSelected(new Set(selectAll ? ids : []))
+    setActionError('')
+    setModalMode(mode)
+  }
+
+  function toggleToken(id) {
+    if (busy) return
+    setSelected(previous => {
+      const next = new Set(previous)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
     })
   }
 
-  // Handlers are belt-and-suspenders: buttons are disabled while staking is
-  // unconfigured, AND the staking module itself refuses to run unconfigured.
-  async function run(action) {
-    setActionError(null)
+  function selectAllTokens(select) {
+    setSelected(new Set(select ? modalTokenIds : []))
+  }
+
+  function recordReceipt(receipt, message) {
+    setStatus(message)
+    setTxHash(receipt?.hash || receipt?.transactionHash || '')
+  }
+
+  async function handleApprove() {
+    if (!wallet.signer || busy) return
+    setBusy('approve')
+    setStatus('Confirm the Nexion NFT farm approval in your wallet…')
+    setActionError('')
+    setTxHash('')
     try {
-      await action()
-    } catch (err) {
-      setActionError(err?.message || 'Action failed.')
+      const receipt = await approveNftFarm(wallet.signer)
+      recordReceipt(receipt, 'Nexion NFT farm approved.')
+      await refreshWallet()
+    } catch (error) {
+      console.error('NFT farm approval failed:', error)
+      setActionError(friendlyStakingError(error))
+      setStatus('')
+    } finally {
+      setBusy('')
     }
   }
 
-  const stakeDisabled = !isStakingConfigured || selected.size === 0
-  const count = selected.size
+  async function handleClaim() {
+    if (!wallet.signer || busy) return
+    setBusy('claim')
+    setStatus(`Confirm the ${rewardSymbol} claim in your wallet…`)
+    setActionError('')
+    setTxHash('')
+    try {
+      const receipt = await claimRewards(wallet.signer)
+      recordReceipt(receipt, `${rewardSymbol} rewards claimed.`)
+      await refreshAll()
+    } catch (error) {
+      console.error('NFT reward claim failed:', error)
+      setActionError(friendlyStakingError(error))
+      setStatus('')
+    } finally {
+      setBusy('')
+    }
+  }
 
-  if (!wallet.isConnected) {
+  async function handleSelectionSubmit() {
+    if (!wallet.signer || !modalMode || selected.size === 0 || busy) return
+    const ids = [...selected]
+    const mode = modalMode
+    setBusy(mode)
+    setActionError('')
+    setTxHash('')
+    try {
+      if (mode === 'stake') {
+        if (!walletState.approved) {
+          setStatus('First confirm the Nexion NFT farm approval in your wallet…')
+          const approvalReceipt = await approveNftFarm(wallet.signer)
+          recordReceipt(approvalReceipt, 'Approval confirmed. Now confirm the stake transaction…')
+          setWalletState(previous => ({ ...previous, approved: true }))
+        } else {
+          setStatus('Confirm the stake transaction in your wallet…')
+        }
+        const receipt = await stake(wallet.signer, ids)
+        recordReceipt(receipt, `${ids.length} CashMoney NFT${ids.length === 1 ? '' : 's'} staked on Nexion.`)
+      } else {
+        setStatus('Confirm the unstake transaction in your wallet…')
+        const receipt = await unstake(wallet.signer, ids)
+        recordReceipt(receipt, `${ids.length} CashMoney NFT${ids.length === 1 ? '' : 's'} unstaked from Nexion.`)
+      }
+      setSelected(new Set())
+      setModalMode(null)
+      await refreshAll()
+    } catch (error) {
+      console.error(`NFT ${mode} failed:`, error)
+      setActionError(friendlyStakingError(error))
+      setStatus('')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const rewardToken = walletState.rewardToken?.address ? walletState.rewardToken : stats?.rewardToken || REWARD_TOKEN
+  const rewardSymbol = rewardToken.symbol || REWARD_TOKEN.symbol
+  const rewardDecimals = rewardToken.decimals ?? REWARD_TOKEN.decimals
+  const walletStakedCount = walletState.stakedTokens.length
+  const totalStaked = stats?.totalStaked
+  const farmLive = Boolean(stats) && now >= stats.startTime && (!stats.endTime || now < stats.endTime)
+  const syncSecond = Math.floor(walletState.pendingSyncedAt / 1000)
+  const accrualEnd = stats?.endTime ? Math.min(now, stats.endTime) : now
+  const elapsed = Math.max(accrualEnd - syncSecond, 0)
+  const pendingRewards = typeof totalStaked === 'bigint' && totalStaked > 0n && walletStakedCount > 0 && syncSecond
+    ? walletState.pendingRewards + (stats.rewardPerSecond * BigInt(elapsed) * BigInt(walletStakedCount) / totalStaked)
+    : walletState.pendingRewards
+  const pendingUsd = rawUsd(pendingRewards, stats?.rewardScaledPrice, rewardDecimals)
+  const stakedUsd = Number.isFinite(stats?.nftUnitValueUsd) ? walletStakedCount * stats.nftUnitValueUsd : null
+
+  const projectReward = useCallback(seconds => {
+    if (!stats || typeof totalStaked !== 'bigint' || totalStaked <= 0n || walletStakedCount === 0) return 0n
+    return stats.rewardPerSecond * BigInt(seconds) * BigInt(walletStakedCount) / totalStaked
+  }, [stats, totalStaked, walletStakedCount])
+
+  const connected = wallet.isConnected && !wallet.isWrongNetwork
+  const actionsDisabled = !connected || Boolean(busy) || !farmLive
+  const explorerTx = txHash ? `${NETWORK.EXPLORER_URL}/tx/${txHash}` : ''
+
+  if (!isStakingConfigured) {
     return (
-      <div className="panel w-full max-w-5xl p-8 text-center">
+      <div className="panel w-full max-w-2xl p-8 text-center">
         <h1 className="font-cashx-display text-3xl font-extrabold uppercase tracking-wide">Stake</h1>
-        <p className="muted mt-3 text-sm">Connect your wallet to see and stake your CashMoney NFTs.</p>
-        <button onClick={wallet.connect} className="btn-accent mt-5 px-5 py-2.5 text-xs font-bold">Connect Wallet</button>
+        <p className="muted mt-3 text-sm">Nexion staking is unavailable on the selected network.</p>
       </div>
     )
   }
 
   return (
-    <div className="w-full max-w-5xl">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-cashx-display text-3xl font-extrabold uppercase tracking-wide">Stake</h1>
-          <p className="muted mt-1 text-xs">Stake CashMoney NFTs on Nexion to earn rewards.</p>
+    <div className="stake-farm-page">
+      <div className="stake-farm-page-head">
+        <div className="stake-farm-total">
+          <span>Total Staked:</span>
+          <strong>{formatUsd(stats?.tvlUsd, loadingStats ? 'Loading…' : '—')}</strong>
         </div>
       </div>
 
-      {!isStakingConfigured && (
-        <div className="mt-4">
-          <Banner tone="info">
-            Staking not yet configured — Nexion integration goes live after mainnet launch.
-            Everything below is a preview; stake, unstake, and claim are disabled until then.
-          </Banner>
-        </div>
+      {!wallet.isConnected && (
+        <button type="button" className="stake-connect-strip" onClick={wallet.connect} disabled={wallet.connecting}>
+          {wallet.connecting ? 'Connecting wallet…' : 'Connect your wallet to stake, unstake, and claim rewards'}
+        </button>
       )}
-      {actionError && (
-        <div className="mt-3">
-          <Banner tone="error">{actionError}</Banner>
-        </div>
+      {wallet.isWrongNetwork && (
+        <button type="button" className="stake-connect-strip warning" onClick={wallet.switchNetwork}>
+          Switch wallet to PulseChain to use the Nexion farm
+        </button>
       )}
+      {loadError && <div className="stake-read-error">{loadError}</div>}
 
-      {/* ── Your NFTs (selectable) ─────────────────────────── */}
-      <section className="mt-8">
-        <SectionTitle hint={owned.total !== null ? `${owned.total} owned` : 'loading…'}>
-          Your NFTs
-        </SectionTitle>
+      <article className="stake-farm-card">
+        <header className="stake-farm-card-head">
+          <div className="stake-farm-title">
+            <img src={ipfsToHttp(`ipfs://${IMAGES_CID}/348.png`)} alt="CashMoney NFT #348" />
+            <strong>CashMoney (CASH) NFT</strong>
+          </div>
+          <a href={NEXION_FARM_URL} target="_blank" rel="noreferrer">View on Nexion</a>
+        </header>
 
-        {owned.items.length > 0 ? (
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {owned.items.map(card => {
-              const isSelected = selected.has(card.id)
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => toggle(card.id)}
-                  className="relative rounded-[9px] text-left"
-                  style={isSelected ? { boxShadow: '0 0 0 2px var(--red)' } : undefined}
-                  aria-pressed={isSelected}
-                >
-                  <NftCard card={card} />
-                  {isSelected && (
-                    <span
-                      className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold"
-                      style={{ background: 'var(--red)', color: 'var(--panel)' }}
-                    >
-                      ✓
-                    </span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-        ) : owned.total === 0 && !owned.loading ? (
-          <div className="panel mt-4 p-8 text-center">
-            <p className="muted text-sm">You don't own any CashMoney NFTs yet — head to the Mint tab.</p>
-          </div>
-        ) : (
-          <div className="panel mt-4 p-8 text-center">
-            <p className="muted text-sm">Loading your NFTs…</p>
-          </div>
-        )}
+        <div className="stake-metric-grid">
+          <section className="stake-metric stake-apr-metric">
+            <span className="stake-metric-label">APR</span>
+            <div className="stake-apr-value">
+              <strong>{Number.isFinite(stats?.apr) ? `${stats.apr.toFixed(2)}%` : loadingStats ? 'Loading' : '—'}</strong>
+              <AprPopover apr={stats?.apr} />
+            </div>
+          </section>
 
-        {owned.hasMore && (
-          <div className="mt-4 flex justify-center">
-            <button type="button" onClick={owned.loadMore} disabled={owned.loading} className="btn-ghost px-5 py-2.5 text-xs">
-              {owned.loading ? 'Loading…' : 'Load more'}
-            </button>
-          </div>
-        )}
+          <section className="stake-metric">
+            <span className="stake-metric-label">Balance</span>
+            <div className="stake-balance-row">
+              <strong>{wallet.isConnected ? loadingWallet ? 'Loading' : walletState.walletBalance : '0'}</strong>
+              <button type="button" onClick={() => openSelector('stake', true)} disabled={actionsDisabled || walletState.walletTokens.length === 0}>[MAX]</button>
+            </div>
+            <span className="stake-metric-sub">NFTs in wallet</span>
+          </section>
 
-        <div className="mt-4 flex items-center justify-between gap-3">
-          <span className="muted text-xs">
-            {count === 0 ? 'Select NFTs to stake' : `${count} selected`}
-          </span>
-          <button
-            type="button"
-            disabled={stakeDisabled}
-            onClick={() => run(() => stake(wallet.signer, [...selected]))}
-            className="btn-accent px-5 py-2.5 text-xs font-bold"
-            title={!isStakingConfigured ? 'Staking not yet configured' : undefined}
-          >
-            Stake{count > 0 ? ` (${count})` : ''}
-          </button>
+          <section className="stake-metric">
+            <span className="stake-metric-label">Remaining Rewards</span>
+            <strong className="stake-metric-long">
+              {stats ? `${formatToken(stats.remainingRewards, stats.rewardToken.decimals, 2)} ${stats.rewardToken.symbol}` : 'Loading'}
+            </strong>
+            <span className="stake-metric-sub">{formatUsd(stats?.remainingRewardsUsd, loadingStats ? 'Loading' : '—')}</span>
+          </section>
+
+          <section className="stake-metric">
+            <span className="stake-metric-label">Staked</span>
+            <div className="stake-staked-row">
+              <strong>{wallet.isConnected ? loadingWallet ? 'Loading' : walletStakedCount : '0'}</strong>
+              <span>/ {typeof totalStaked === 'bigint' ? totalStaked.toLocaleString('en-US') : 'Loading'} total</span>
+            </div>
+            <span className="stake-metric-sub">{formatUsd(stakedUsd, walletStakedCount === 0 ? '$0.00 USD' : '—')} ({formatShare(walletStakedCount, totalStaked)})</span>
+          </section>
+
+          <section className="stake-metric stake-rewards-metric">
+            <span className="stake-metric-label">Rewards</span>
+            <div className="stake-reward-line">
+              <RewardIcon />
+              <strong>{wallet.isConnected ? `${formatToken(pendingRewards, rewardDecimals, 2)} ${rewardSymbol}` : `0.00 ${rewardSymbol}`}</strong>
+              <RewardPopover projection={projectReward} symbol={rewardSymbol} decimals={rewardDecimals} price={stats?.rewardScaledPrice} />
+            </div>
+            <span className="stake-reward-usd">{formatUsd(pendingUsd, '$0.00 USD')}</span>
+          </section>
         </div>
-      </section>
 
-      {/* ── Staked ─────────────────────────────────────────── */}
-      <section className="mt-10">
-        <SectionTitle hint={isStakingConfigured ? `${staked.length} staked` : 'coming soon'}>
-          Staked
-        </SectionTitle>
+        <button type="button" className="stake-claim-button" onClick={handleClaim} disabled={!connected || Boolean(busy) || pendingRewards <= 0n}>
+          {busy === 'claim' ? 'Claiming…' : 'Claim'}
+        </button>
 
-        {staked.length > 0 ? (
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {staked.map(id => (
-              <NftCard key={id} card={{ id, name: `CashMoney #${id}`, image: null, placeholder: true }} />
-            ))}
-          </div>
-        ) : (
-          <div className="panel mt-4 p-8 text-center">
-            <p className="muted text-sm">
-              {isStakingConfigured
-                ? 'Nothing staked yet.'
-                : 'Your staked NFTs and rewards will appear here once Nexion staking is live.'}
-            </p>
+        {(status || actionError) && (
+          <div className={`stake-transaction-status ${actionError ? 'error' : ''}`}>
+            {actionError || status}
+            {explorerTx && !actionError && <a href={explorerTx} target="_blank" rel="noreferrer">View transaction</a>}
           </div>
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-3">
-          <span className="muted text-xs">
-            Rewards: {REWARD_TOKEN ? REWARD_TOKEN.symbol : 'TBA'}
-          </span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={!isStakingConfigured || staked.length === 0}
-              onClick={() => run(() => unstake(wallet.signer, staked))}
-              className="btn-ghost px-5 py-2.5 text-xs"
-              title={!isStakingConfigured ? 'Staking not yet configured' : undefined}
-            >
-              Unstake
-            </button>
-            <button
-              type="button"
-              disabled={!isStakingConfigured}
-              onClick={() => run(() => claimRewards(wallet.signer))}
-              className="btn-accent px-5 py-2.5 text-xs font-bold"
-              title={!isStakingConfigured ? 'Staking not yet configured' : undefined}
-            >
-              Claim
-            </button>
-          </div>
+        <div className="stake-action-row">
+          <button type="button" onClick={() => openSelector('stake')} disabled={actionsDisabled || walletState.walletTokens.length === 0}>Stake</button>
+          <button type="button" onClick={() => openSelector('unstake')} disabled={!connected || Boolean(busy) || walletStakedCount === 0}>Unstake</button>
         </div>
-      </section>
 
+        <button
+          type="button"
+          className="stake-approve-button"
+          onClick={handleApprove}
+          disabled={!connected || Boolean(busy) || walletState.approved}
+          title="Allows the verified Nexion farm to transfer CashMoney NFTs for staking"
+        >
+          {busy === 'approve' ? 'Approving NFT Farm…' : walletState.approved ? 'NFT Farm Approved' : 'Approve NFT Farm'}
+        </button>
+
+        <footer className="stake-farm-footer">
+          <span>Time Left: <strong>{formatCountdown(stats?.endTime, now)}</strong></span>
+          <span>TVL: <strong>{formatUsd(stats?.tvlUsd, loadingStats ? 'Loading' : '—')}</strong></span>
+          <span>#1</span>
+        </footer>
+      </article>
+
+      <p className="stake-approval-note">
+        Staking uses Nexion pool #0 on PulseChain. NFT approval grants that verified farm permission to move CashMoney NFTs for staking.
+      </p>
+
+      {modalMode && (
+        <NftSelector
+          mode={modalMode}
+          tokenIds={modalTokenIds}
+          selected={selected}
+          cards={cards}
+          loading={loadingCards || loadingWallet}
+          busy={Boolean(busy)}
+          status={status}
+          error={actionError}
+          onToggle={toggleToken}
+          onSelectAll={selectAllTokens}
+          onClose={() => setModalMode(null)}
+          onSubmit={handleSelectionSubmit}
+        />
+      )}
     </div>
   )
 }
