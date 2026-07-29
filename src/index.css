@@ -985,6 +985,16 @@ body.theme-frosted .panel {
   white-space: nowrap;
 }
 
+.stake-reward-list {
+  display: grid;
+  gap: 10px;
+}
+
+.stake-reward-entry + .stake-reward-entry {
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+}
+
 .stake-reward-icon {
   width: 22px;
   height: 22px;
@@ -992,6 +1002,17 @@ body.theme-frosted .panel {
   border-radius: 50%;
   box-shadow: 0 0 14px rgba(87, 245, 221, 0.24);
   object-fit: cover;
+}
+
+.stake-reward-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #f59b3c, #7d351e);
+  color: #fff4dc;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 800;
 }
 
 .stake-popover-wrap {

@@ -120,16 +120,10 @@ function rawUsd(raw, scaledPrice, decimals = 18) {
   return Number(ethers.formatUnits(raw, decimals)) * scaledPrice / 1e18
 }
 
-function pendingRewardEntry(result, preferredToken = REWARD_TOKEN.address) {
+function pendingRewardEntries(result) {
   const tokens = Array.from(result?.tokens ?? result?.[0] ?? [], String)
   const amounts = Array.from(result?.amounts ?? result?.[1] ?? [], value => BigInt(value || 0))
-  let index = tokens.findIndex(token => token.toLowerCase() === preferredToken.toLowerCase())
-  if (index < 0) index = amounts.findIndex(amount => amount > 0n)
-  if (index < 0 && amounts.length) index = 0
-  return {
-    token: index >= 0 ? tokens[index] || preferredToken : preferredToken,
-    amount: index >= 0 ? amounts[index] || 0n : 0n,
-  }
+  return tokens.map((token, index) => ({ token, amount: amounts[index] || 0n }))
 }
 
 // Public pool data used by the CashX-style farm card. Core values still render
@@ -153,6 +147,10 @@ export async function getFarmStats() {
   const rewardAddress = reward?.token ?? reward?.[0] ?? REWARD_TOKEN.address
   const rewardMeta = await tokenMeta(readProvider, rewardAddress, REWARD_TOKEN)
   const rewardPerSecond = BigInt(reward?.rewardPerSecond ?? reward?.[2] ?? 0)
+  const rewardRates = await Promise.all(rewards.map(async entry => ({
+    ...(await tokenMeta(readProvider, entry?.token ?? entry?.[0], REWARD_TOKEN)),
+    rewardPerSecond: BigInt(entry?.rewardPerSecond ?? entry?.[2] ?? 0),
+  })))
   const endTime = Number(pool.endTime ?? pool[3] ?? 0)
   const secondsLeft = BigInt(Math.max(endTime - Math.floor(Date.now() / 1000), 0))
   const remainingRewards = rewardPerSecond * secondsLeft
@@ -200,6 +198,7 @@ export async function getFarmStats() {
     depositFeePerNFT: BigInt(pool.depositFeePerNFT ?? pool[6] ?? 0),
     rewardToken: rewardMeta,
     rewardPerSecond,
+    rewardRates,
     remainingRewards,
     remainingRewardsUsd,
     rewardScaledPrice,
@@ -226,16 +225,18 @@ export async function getWalletFarmState(address) {
   const walletTokens = await Promise.all(
     Array.from({ length: balance }, (_, index) => nft.tokenOfOwnerByIndex(address, index))
   )
-  const pending = pendingRewardEntry(pendingRaw)
-  const rewardToken = await tokenMeta(readProvider, pending.token, REWARD_TOKEN)
+  const pending = pendingRewardEntries(pendingRaw)
+  const pendingRewards = await Promise.all(pending.map(async reward => ({
+    ...(await tokenMeta(readProvider, reward.token, REWARD_TOKEN)),
+    amount: reward.amount,
+  })))
 
   return {
     walletBalance: Number(balanceRaw),
     walletTokens: sortTokenIds(walletTokens),
     stakedTokens: sortTokenIds(stakedRaw),
-    pendingRewards: pending.amount,
+    pendingRewards,
     pendingSyncedAt: Date.now(),
-    rewardToken,
     approved: Boolean(approved),
   }
 }

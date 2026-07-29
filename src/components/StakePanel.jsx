@@ -21,9 +21,8 @@ const EMPTY_WALLET_STATE = {
   walletBalance: 0,
   walletTokens: [],
   stakedTokens: [],
-  pendingRewards: 0n,
+  pendingRewards: [],
   pendingSyncedAt: 0,
-  rewardToken: REWARD_TOKEN,
   approved: false,
 }
 
@@ -66,8 +65,11 @@ function formatShare(count, total) {
   return `${percent.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`
 }
 
-function RewardIcon() {
-  return <img className="stake-reward-icon" src="/upls.png" alt="uPLS" />
+function RewardIcon({ symbol }) {
+  const normalizedSymbol = symbol.toLowerCase()
+  if (normalizedSymbol === 'upls') return <img className="stake-reward-icon" src="/upls.png" alt={symbol} />
+  if (normalizedSymbol === 'vpls') return <img className="stake-reward-icon" src="/vouchpls.png" alt={symbol} />
+  return <span className="stake-reward-icon stake-reward-icon-fallback" aria-label={symbol}>{symbol.slice(0, 1)}</span>
 }
 
 function ChartIcon() {
@@ -353,12 +355,12 @@ export default function StakePanel({ wallet }) {
   async function handleClaim() {
     if (!wallet.signer || busy) return
     setBusy('claim')
-    setStatus(`Confirm the ${rewardSymbol} claim in your wallet…`)
+    setStatus('Confirm the reward claim in your wallet…')
     setActionError('')
     setTxHash('')
     try {
       const receipt = await claimRewards(wallet.signer)
-      recordReceipt(receipt, `${rewardSymbol} rewards claimed.`)
+      recordReceipt(receipt, 'NFT rewards claimed.')
       await refreshAll()
     } catch (error) {
       console.error('NFT reward claim failed:', error)
@@ -405,24 +407,29 @@ export default function StakePanel({ wallet }) {
     }
   }
 
-  const rewardToken = walletState.rewardToken?.address ? walletState.rewardToken : stats?.rewardToken || REWARD_TOKEN
-  const rewardSymbol = rewardToken.symbol || REWARD_TOKEN.symbol
-  const rewardDecimals = rewardToken.decimals ?? REWARD_TOKEN.decimals
   const walletStakedCount = walletState.stakedTokens.length
   const totalStaked = stats?.totalStaked
   const farmLive = Boolean(stats) && now >= stats.startTime && (!stats.endTime || now < stats.endTime)
   const syncSecond = Math.floor(walletState.pendingSyncedAt / 1000)
   const accrualEnd = stats?.endTime ? Math.min(now, stats.endTime) : now
   const elapsed = Math.max(accrualEnd - syncSecond, 0)
-  const pendingRewards = typeof totalStaked === 'bigint' && totalStaked > 0n && walletStakedCount > 0 && syncSecond
-    ? walletState.pendingRewards + (stats.rewardPerSecond * BigInt(elapsed) * BigInt(walletStakedCount) / totalStaked)
-    : walletState.pendingRewards
-  const pendingUsd = rawUsd(pendingRewards, stats?.rewardScaledPrice, rewardDecimals)
+  const primaryReward = stats?.rewardToken || REWARD_TOKEN
+  const pendingRewards = walletState.pendingRewards.map(reward => ({
+    ...reward,
+    rewardPerSecond: stats?.rewardRates?.find(rate => rate.address.toLowerCase() === reward.address.toLowerCase())?.rewardPerSecond ?? 0n,
+  })).map(reward => ({
+    ...reward,
+    amount: typeof totalStaked === 'bigint' && totalStaked > 0n && walletStakedCount > 0 && syncSecond
+      ? reward.amount + (reward.rewardPerSecond * BigInt(elapsed) * BigInt(walletStakedCount) / totalStaked)
+      : reward.amount,
+  }))
+  const displayRewards = pendingRewards.length ? pendingRewards : [{ ...primaryReward, amount: 0n }]
+  const hasPendingRewards = pendingRewards.some(reward => reward.amount > 0n)
   const stakedUsd = Number.isFinite(stats?.nftUnitValueUsd) ? walletStakedCount * stats.nftUnitValueUsd : null
 
-  const projectReward = useCallback(seconds => {
+  const projectReward = useCallback((seconds, rewardPerSecond = stats?.rewardPerSecond ?? 0n) => {
     if (!stats || typeof totalStaked !== 'bigint' || totalStaked <= 0n || walletStakedCount === 0) return 0n
-    return stats.rewardPerSecond * BigInt(seconds) * BigInt(walletStakedCount) / totalStaked
+    return rewardPerSecond * BigInt(seconds) * BigInt(walletStakedCount) / totalStaked
   }, [stats, totalStaked, walletStakedCount])
 
   const connected = wallet.isConnected && !wallet.isWrongNetwork
@@ -504,17 +511,27 @@ export default function StakePanel({ wallet }) {
           </section>
 
           <section className="stake-metric stake-rewards-metric">
-            <span className="stake-metric-label">Rewards</span>
-            <div className="stake-reward-line">
-              <RewardIcon />
-              <strong>{wallet.isConnected ? `${formatToken(pendingRewards, rewardDecimals, 2)} ${rewardSymbol}` : `0.00 ${rewardSymbol}`}</strong>
-              <RewardPopover projection={projectReward} symbol={rewardSymbol} decimals={rewardDecimals} price={stats?.rewardScaledPrice} />
+            <span className="stake-metric-label">Pending Rewards</span>
+            <div className="stake-reward-list">
+              {displayRewards.map(reward => {
+                const isPrimary = reward.address.toLowerCase() === primaryReward.address.toLowerCase()
+                const rewardUsd = rawUsd(reward.amount, isPrimary ? stats?.rewardScaledPrice : null, reward.decimals)
+                return (
+                  <div className="stake-reward-entry" key={reward.address}>
+                    <div className="stake-reward-line">
+                      <RewardIcon symbol={reward.symbol} />
+                      <strong>{wallet.isConnected ? `${formatToken(reward.amount, reward.decimals, 2)} ${reward.symbol}` : `0.00 ${reward.symbol}`}</strong>
+                      <RewardPopover projection={seconds => projectReward(seconds, reward.rewardPerSecond)} symbol={reward.symbol} decimals={reward.decimals} price={isPrimary ? stats?.rewardScaledPrice : null} />
+                    </div>
+                    <span className="stake-reward-usd">{formatUsd(rewardUsd, '$0.00 USD')}</span>
+                  </div>
+                )
+              })}
             </div>
-            <span className="stake-reward-usd">{formatUsd(pendingUsd, '$0.00 USD')}</span>
           </section>
         </div>
 
-        <button type="button" className="stake-claim-button" onClick={handleClaim} disabled={!connected || Boolean(busy) || pendingRewards <= 0n}>
+        <button type="button" className="stake-claim-button" onClick={handleClaim} disabled={!connected || Boolean(busy) || !hasPendingRewards}>
           {busy === 'claim' ? 'Claiming…' : 'Claim'}
         </button>
 
